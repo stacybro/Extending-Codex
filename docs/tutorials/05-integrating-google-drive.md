@@ -2,6 +2,8 @@
 
 Chapter 4 chose an ordinary Drive JSON file for TaskHub. At Milestone 3, commit `bd137975bffd6d5885b6a25a771ca244b57d45e6`, the Drive adapter exists: the same four MCP tools can use local or Drive storage. Run `git show bd13797` in a TaskHub checkout to inspect the exact milestone. This chapter builds a **disposable** Drive setup with one personal Google account. It does not migrate your real tasks.
 
+**Reading path:** Set up one Cloud project and OAuth client, create one test file, register a separate Drive-mode MCP server, then try four task commands. The “What the adapter checks” section explains the implementation after you have seen it work. The second-account material is optional.
+
 ## Reader goal
 
 Connect a local TaskHub MCP server to one version 2 JSON file in Google Drive; understand how OAuth, validation, version checks, backups, and errors protect that file. The intended later use is one file across multiple Codex installations, even if those installations use different ChatGPT/Codex logins. Each installation authenticates separately to the **same personal Google account** for storage. No Drive file sharing with another Google account is needed for this path. The second-computer path remains untested.
@@ -56,7 +58,15 @@ The snippet omits imports and path setup. Use the linked file for runnable sourc
 
 ### 1. Configure Google Cloud and OAuth
 
-Sign in to [Google Cloud Console](https://console.cloud.google.com/) with your existing personal Google account. Create one project for this disposable exercise, enable **Google Drive API** and **Google Picker API**, and configure the Google Auth platform's consent screen. Select an **External** audience, keep the app in **Testing**, and add your personal account as a test user. Under Data Access, request only `https://www.googleapis.com/auth/drive.file`. Create one OAuth client with application type **Desktop app**. Download its JSON credentials. Google's [Drive Node quickstart](https://developers.google.com/workspace/drive/api/quickstart/nodejs) shows the current Console flow; the [`drive.file` documentation](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) explains the narrow scope.
+In [Google Cloud Console](https://console.cloud.google.com/), sign in with your personal Google account and do these steps in order:
+
+1. Create a project for this disposable exercise.
+2. Enable **Google Drive API** and **Google Picker API**.
+3. Configure the Google Auth consent screen: choose an **External** audience, leave the app in **Testing**, and add your account as a test user.
+4. Under Data Access, request only `https://www.googleapis.com/auth/drive.file`.
+5. Create an OAuth client of type **Desktop app** and download its JSON file.
+
+Google's [Drive Node quickstart](https://developers.google.com/workspace/drive/api/quickstart/nodejs) shows the current Console screens; the [`drive.file` documentation](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) explains the scope.
 
 Save the download as `%LOCALAPPDATA%\TaskHub\drive-poc\oauth-client.json`, **outside the repository**. Keep the whole `drive-poc` directory private. The OAuth client JSON is application configuration, while `poc-state.json`, created by the next command, holds access and refresh tokens. Never commit either file, backup files, or task data. An External app in Testing generally issues Drive refresh tokens that [expire after seven days](https://developers.google.com/identity/protocols/oauth2#expiration); reauthorize if needed.
 
@@ -70,14 +80,20 @@ node .\integrations\drive\authorize.js auth
 node .\experiments\drive-connectivity\drive-poc.mjs create-store personal
 ```
 
-Open the URL printed by `auth` in your local browser, choose the intended personal Google account, and complete consent. The second command creates an **empty** `taskhub-drive-integration-test.json` in that account. Its output has the shape `{"created":true,"fileId":"...","name":"taskhub-drive-integration-test.json","version":"..."}`. Copy the actual `fileId` value into your local shell. It does not read or copy `.taskhub/tasks.json`.
+Open the URL printed by `auth` in your local browser, choose your personal Google account, and complete consent. The second command creates an **empty** `taskhub-drive-integration-test.json` in that account. Look for a result like this, then copy your actual `fileId` into the next command:
+
+```json
+{"created":true,"fileId":"...","name":"taskhub-drive-integration-test.json","version":"..."}
+```
+
+The command does not read or copy `.taskhub/tasks.json`.
 
 ```powershell
 $env:TASKHUB_DRIVE_FILE_ID = '<FILE_ID_FROM_CREATE_STORE>'
 node .\integrations\drive\authorize.js pick
 ```
 
-Open the printed URL and select that same JSON file. Picker makes the selected file available to this OAuth client under `drive.file`. `auth` and `pick` use a local browser callback and write token state outside Git. [TaskHub's setup command](../../integrations/drive/authorize.js) implements PKCE and stores the token state; do not send its printed URL or callback code to anyone.
+Open the printed URL and select the JSON file you just created. Picker makes that file available to this OAuth client under `drive.file`. Both commands use a local browser callback and save token state outside Git. [TaskHub's setup command](../../integrations/drive/authorize.js) implements PKCE and stores the token state; keep its printed URL and callback code private.
 
 `create-store` refuses to create a second disposable file when one is already recorded in its local state. Save the printed file ID with your private setup notes so you can reuse it. The probe also records it in `poc-state.json`, which contains tokens and must remain private. The [probe source](../../experiments/drive-connectivity/drive-poc.mjs) creates the exact initial document:
 

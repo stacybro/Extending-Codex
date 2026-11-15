@@ -1,6 +1,6 @@
 # Chapter 1: Understanding Codex Extensibility
 
-Imagine asking Codex to manage a task. What tells it when to act, what performs the action, and what saves the result? Those are different jobs. This chapter maps them to familiar software boundaries, using TaskHub as a running example. TaskHub's local core, JSON storage, and MCP tools are implemented; cloud integrations and a reusable skill are planned.
+Imagine asking Codex to manage a task. What tells it when to act, what performs the action, and what saves the result? Those are different jobs. This chapter maps them to familiar software boundaries, using TaskHub as a running example. The local tools and a Google Drive adapter are implemented; a TaskHub skill and Calendar integration are future ideas.
 
 ## Reader goal
 
@@ -32,9 +32,9 @@ Suppose a user says, “We should remember to renew the certificate next month.�
 
 Likewise, a due date does not authorize a Calendar event or notification. Scheduling needs its own explicit request. If tasks are shared, the server must authenticate the caller and check access to the relevant account or task on every operation. Instructions to Codex cannot establish identity or stop another client from calling an API. Official guidance says to [enforce authorization in the MCP server](https://developers.openai.com/plugins/build/mcp-server), not rely on the model to decide who has access. The [authentication guide](https://developers.openai.com/plugins/build/auth) describes patterns for protected MCP servers.
 
-## Example architecture: TaskHub's local flow and planned integrations
+## Example architecture: TaskHub's local flow
 
-TaskHub has implemented local task operations through an MCP server and a JSON file. The solid arrows show that local path, verified by automated tests and a manual Codex workflow. Dashed arrows show guidance from project instructions and proposed connections to a future skill, Drive, and Calendar. The diagram does not claim cloud or shared-account behavior.
+TaskHub first implemented task operations through an MCP server and a local JSON file. Follow the solid arrows for that path. Dashed arrows show project guidance and future ideas. Chapter 5 covers the later Drive adapter; this diagram does not show it.
 
 ```mermaid
 flowchart LR
@@ -45,11 +45,10 @@ flowchart LR
     M -->|call operation| A[Task core]
     A -->|read/change store contract| J[JSON storage adapter]
     J --> L[(Local JSON file)]
-    A -. later: Drive adapter .-> D[(Google Drive)]
     A -. later: explicit scheduling .-> G[Google Calendar adapter]
 ```
 
-The task core owns task identity, fields, and create, list, update, and complete behavior. The MCP server exposes those operations to Codex, and the JSON adapter persists them locally. Tests covered task operations, validation, and data surviving an MCP server restart. A manual local Codex check covered explicit create, list, update, and complete requests. A future skill could guide use of the tools. A Drive adapter would add authentication, file format, and concurrent edit questions before shared writes. See the [TaskHub architecture overview](../architecture/overview.md), [local implementation decision](../decisions/0002-local-json-and-mcp.md), [development journal](../development-journal.md), and [roadmap](../roadmap.md).
+The task core owns task identity, fields, and create, list, update, and complete behavior. The MCP server exposes those operations to Codex, and the JSON adapter persists them locally. Tests covered task operations, validation, and data surviving an MCP server restart. A manual local Codex check covered explicit create, list, update, and complete requests. A future skill could guide use of the tools. The later Drive adapter adds OAuth, file validation, and a best-effort version check; it does not make simultaneous cross-device writes safe. See the [TaskHub architecture overview](../architecture/overview.md), [local implementation decision](../decisions/0002-local-json-and-mcp.md), [development journal](../development-journal.md), and [roadmap](../roadmap.md).
 
 This arrangement also lets another interface use the same task rules. A web dashboard should call the application contract rather than reimplementing the meaning of “complete” or the conditions for creating a task. In any project, place domain rules where every client passes through them, and put provider-specific behavior behind an adapter.
 
@@ -74,9 +73,9 @@ The first request should not call `add_note`; the second may. The worked result 
 
 ## Limitations and verification still needed
 
-This chapter explains boundaries using the Milestone 1 snapshot rather than walking through the working local tools. Their implementation is in development commit `29a1fea`; at that milestone, a reusable skill, Drive adapter, and cross-device workflow were not implemented. Chapter 5 covers the later Drive adapter. The [development journal](../development-journal.md) records the local verification.
+This chapter explains boundaries using the Milestone 1 local flow rather than walking through the tools. The implementation is in commit `29a1fea`. Chapter 5 covers the later Drive adapter in `bd13797`; a reusable skill and cross-device workflow have not been verified. The [development journal](../development-journal.md) records the local verification.
 
-The local tests and Codex check do not prove that every caller has explicit user intent: `create_task` relies on Codex following guidance. The local MCP server does not authenticate or authorize users, and the JSON store coordinates writes only within one store instance. Drive access needs separate authentication, authorization, file-format, and concurrent-edit verification. A local test cannot establish cross-device behavior.
+The local tests and Codex check do not prove that every caller has explicit user intent: `create_task` relies on Codex following guidance. The local MCP server does not authenticate or authorize users, and the Milestone 1 JSON store coordinates writes only within one store instance. Chapter 5 covers the later Drive adapter and its OAuth and file checks. A one-computer test cannot establish cross-device behavior.
 
 Official product and protocol details can change. Recheck the linked OpenAI documentation when implementing or publishing the hands-on integration chapters.
 

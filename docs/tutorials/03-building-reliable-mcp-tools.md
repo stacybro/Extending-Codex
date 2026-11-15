@@ -4,6 +4,8 @@ Chapter 2 built a local task manager and exposed four operations through MCP. Th
 
 This chapter compares [Milestone 1, `29a1fea`](02-building-your-first-mcp-server.md) with **Milestone 2, `1ee220cfa814ed8c0bb3c25927f1e367aaa0830f`**. All Milestone 2 behavior described here is local. The [development journal](../development-journal.md#2026-11-07--reliable-local-write-contract-verified-locally) records its verification; `git show 1ee220c` opens the exact commit in a TaskHub checkout.
 
+Two ideas drive the chapter: a **revision** prevents an old edit from replacing a newer one, and an **operation ID** lets a caller safely repeat the same request after an uncertain result. The other changes make bad data and failed writes easier to detect and recover from.
+
 ## Reader goal
 
 You will learn to recognize lost updates, duplicate retries, invalid stored data, and uncertain save outcomes. You will see how task revisions, stable operation IDs, a versioned file format, structured errors, and a local backup address those problems. The goal is to understand and reproduce the Milestone 2 contract, not to mistake local protection for cross-device synchronization.
@@ -217,7 +219,7 @@ The [development journal](../development-journal.md#2026-11-07--reliable-local-w
 
 ## Limitations
 
-The local lock only coordinates processes that use this file path and honor the lock. It does not provide cloud conditional writes, account ownership, permissions, or cross-device sync. Reading a Drive file and then uploading a replacement would still risk overwriting another device's work. A future Drive adapter needs an enforceable conditional-write contract and separate multi-account verification.
+The local lock only coordinates processes that use this file path and honor the lock. It does not provide cloud conditional writes, account ownership, permissions, or cross-device sync. The later Drive adapter checks file versions before upload, but another device can write after that check. Chapter 5 explains this remaining risk; second-computer behavior has not been verified.
 
 Stable operation IDs and revisions improve the write contract; they do not prove the user explicitly requested a task. Codex still relies on project and tool guidance for natural-language intent, and the local MCP server does not authenticate users. Keep the primary file and its `.bak` backup out of Git and protect the directory with suitable local permissions; a backup is another copy of private task data. Cloud writes must define and enforce authorization separately. A due date still does not create a Calendar event.
 

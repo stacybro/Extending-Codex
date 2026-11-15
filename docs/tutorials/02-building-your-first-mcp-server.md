@@ -4,6 +4,8 @@ In this chapter, you will build a local task manager that Codex can use through 
 
 You can follow this chapter in an empty directory. Every application and test code block below matches the original milestone commit, even if TaskHub's current branch has changed since then. It does not require Google credentials or a hosted database. The implementation supports one writer process and has no application-level sync.
 
+**Reading path:** First read “How MCP connects Codex to your code” for the big picture. Then follow sections 1–6 in order if you want to build the example. Each code block names the file to create; you do not need to memorize the full server before running the tests.
+
 ## Prerequisites
 
 - **Node.js 20 or newer** and npm. The milestone was tested locally with Node 24.18.1 and npm 11.16.0. The installed MCP server package requires Node 20 or newer.

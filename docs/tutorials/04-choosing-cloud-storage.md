@@ -2,6 +2,8 @@
 
 Chapters 2 and 3 built a reliable **local** task manager. A local JSON file does not by itself make the same tasks available to Codex installations on different computers. This chapter explains why TaskHub added Google Drive storage in Milestone 3.
 
+The short version: **Google Drive holds the file. Google Cloud configures the app's access to it. Codex and the MCP server still run locally.** Chapter 5 turns that design into a hands-on setup.
+
 ## Reader goal
 
 Understand what Google Drive stores, what Google Cloud configures, how a local MCP server reaches a file, and what the choice is likely to cost. You should be able to distinguish the implemented one-computer integration from the untested second-computer setup.

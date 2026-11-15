@@ -1,6 +1,8 @@
 # Extending Codex: Building Custom Tools, Skills, and Integrations
 
-Learn how to extend Codex with project instructions, MCP tools, APIs, and persistent storage. This five-chapter series uses **TaskHub**, a small task manager, as a running example. Each chapter builds on the previous one, from a local MCP server to a Google Drive integration.
+Learn how to extend Codex with project instructions, MCP tools, APIs, and persistent storage. The five chapters use **TaskHub**, a small task manager, as a running example.
+
+**New to this topic?** Read Chapter 1 first. Chapters 2 and 3 build a local server step by step. Chapters 4 and 5 explain and add Google Drive. You can read the explanations without running the code; the hands-on steps are optional.
 
 ## Chapters
 
