@@ -2,7 +2,7 @@
 
 In this chapter, you will build a local task manager that Codex can use through four MCP tools: `list_tasks`, `create_task`, `update_task`, and `complete_task`. You will put task rules in a small core, save tasks in a versioned JSON file, expose the operations through a stdio MCP server, and check the result with tests and natural-language requests. The code below comes from TaskHub Git commit **`29a1fea36a45b352b136413c9eae3fbf58d9be6c`**, whose [local integration milestone is recorded in the development journal](../development-journal.md#2026-11-07--local-codex-integration-verified). Run `git show 29a1fea` in a TaskHub checkout to inspect the exact commit.
 
-You can follow this chapter in an empty directory. Every application and test code block below matches the original milestone commit, even if TaskHub's current branch has changed since then. It does not require Google credentials or a hosted database. The implementation supports one writer process and has no application-level sync.
+You can follow this chapter in an empty directory. The executable code below matches the original milestone commit; comments in the `server.js` example explain how it works. It does not require Google credentials or a hosted database. The implementation supports one writer process and has no application-level sync.
 
 **Reading path:** First read “How MCP connects Codex to your code” for the big picture. Then follow sections 1–6 in order if you want to build the example. Each code block names the file to create; you do not need to memorize the full server before running the tests.
 
@@ -235,6 +235,8 @@ The file format is `{ "version": 1, "tasks": [...] }`. A missing file means an e
 
 ## 4. Expose four MCP tools
 
+The task core and JSON store now work without Codex. `server.js` is the thin layer that makes those operations available through MCP. It starts a server, names each tool, describes its inputs, and passes valid calls to `TaskHub`. It does not implement task rules or write the JSON file itself.
+
 Create `integrations/codex/server.js`:
 
 ```javascript
@@ -245,13 +247,16 @@ import * as z from 'zod/v4';
 import { TaskHub } from '../../packages/core/tasks.js';
 import { JsonFileStore } from '../../packages/core/json-file-store.js';
 
+// Use one task core and one JSON store for all four tools.
 const dataFile = resolve(process.env.TASKHUB_DATA_FILE ?? '.taskhub/tasks.json');
 const tasks = new TaskHub(new JsonFileStore(dataFile));
 
+// MCP tool results contain content blocks; send task data as JSON text.
 function result(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
+// Adapt a TaskHub operation into an MCP handler and report operation failures.
 function handler(operation) {
   return async input => {
     try { return result(await operation(input)); }
@@ -259,9 +264,11 @@ function handler(operation) {
   };
 }
 
+// Codex communicates with this local process through standard input/output.
 serveStdio(() => {
   const server = new McpServer({ name: 'taskhub', version: '0.1.0' });
 
+  // Each registration supplies a tool name, guidance, input schema, and handler.
   server.registerTool('list_tasks', {
     description: 'List saved TaskHub tasks. Use this to inspect tasks without changing them.',
     inputSchema: z.object({})
@@ -295,9 +302,16 @@ serveStdio(() => {
 });
 ```
 
-The four tool schemas define what Codex may send. The descriptions help Codex choose when to call each operation. `create_task` asks Codex to act only on an explicit create request, while `TaskHub.create` checks the task fields it receives. These are different checks: a direct caller can still invoke `create_task` with a title, because this local server cannot verify the original user utterance.
+Read the file from top to bottom:
 
-The server returns JSON as MCP text content and marks operation failures with `isError`. Keep ordinary logs off standard output: stdio uses that channel for protocol messages. The default data path is `.taskhub/tasks.json` relative to the server process's working directory; registration below sets an absolute path instead.
+1. `TASKHUB_DATA_FILE` chooses the JSON file. The server creates one `JsonFileStore` and passes it to `TaskHub`, so every tool uses the same task core and store.
+2. `serveStdio` connects the server to Codex through standard input and output. When Codex starts this process, it can discover the tools registered inside the callback. You do not need to parse MCP messages yourself.
+3. Each `registerTool` call gives Codex a **name**, a **description**, an **input schema**, and a **handler**. The schema specifies the arguments; for example, `complete_task` requires a UUID `id`, while `list_tasks` takes an empty object.
+4. The handler calls a `TaskHub` method and wraps its answer as MCP text content. If the operation throws, the wrapper returns an MCP tool result marked `isError`.
+
+For example, when Codex calls `create_task` with `{ "title": "Renew certificate" }`, the schema accepts the title, the handler calls `tasks.create(input)`, and `TaskHub` saves the new task through `JsonFileStore`. The handler then returns the created task as JSON text. A missing title fails schema validation before `TaskHub.create` runs. The tool description helps Codex decide *whether* to call it; it is not a server-enforced proof that the user asked for a task. A direct caller can still invoke `create_task` with a title because this local server cannot verify the original request.
+
+Keep ordinary logs off standard output: stdio uses that channel for protocol messages. The default data path is `.taskhub/tasks.json` relative to the server process's working directory; registration below sets an absolute path instead.
 
 ## 5. Add automated tests
 
@@ -487,4 +501,4 @@ The JSON adapter serializes changes made through one store instance. It does not
 
 ## Next steps
 
-You now have a small working path from a Codex tool call to durable local task data. The next implementation chapter can examine the core contract and storage boundary in more detail, then the series can build on the verified MCP behavior. Keep the two forms of trust separate as you extend it: Codex interprets the user's request, while the application and server must enforce data and access rules.
+You now have a working path from a Codex tool call to durable local task data. [Chapter 3: Building Reliable MCP Tools](03-building-reliable-mcp-tools.md) adds revisions, safe retries, validation, and recovery to this first version. As you continue, remember that Codex interprets the user's request, while application and server code must enforce data and access rules.

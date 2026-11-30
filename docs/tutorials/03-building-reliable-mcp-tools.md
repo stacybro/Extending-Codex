@@ -1,124 +1,46 @@
 # Chapter 3: Building Reliable MCP Tools: Revisions, Idempotency, and Recovery
 
-Chapter 2 built a local task manager and exposed four operations through MCP. That first version worked for a single local workflow, but a successful tool call was not the only outcome to consider. What if two writers update the same task? What if a save succeeds but its response is lost? What if the file is damaged?
-
-This chapter compares [Milestone 1, `29a1fea`](02-building-your-first-mcp-server.md) with **Milestone 2, `1ee220cfa814ed8c0bb3c25927f1e367aaa0830f`**. All Milestone 2 behavior described here is local. The [development journal](../development-journal.md#2026-11-07--reliable-local-write-contract-verified-locally) records its verification; `git show 1ee220c` opens the exact commit in a TaskHub checkout.
-
-Two ideas drive the chapter: a **revision** prevents an old edit from replacing a newer one, and an **operation ID** lets a caller safely repeat the same request after an uncertain result. The other changes make bad data and failed writes easier to detect and recover from.
+Chapter 2 gave Codex four tools backed by a local JSON file. Now imagine two updates arriving close together, or a create succeeding while its reply gets lost. This chapter upgrades **the project you built in Chapter 2** to handle those cases. Copy the files below into that project; you do not need to inspect Git changes.
 
 ## Reader goal
 
-You will learn to recognize lost updates, duplicate retries, invalid stored data, and uncertain save outcomes. You will see how task revisions, stable operation IDs, a versioned file format, structured errors, and a local backup address those problems. The goal is to understand and reproduce the Milestone 2 contract, not to mistake local protection for cross-device synchronization.
+Add task revisions, safe retries, a version 2 file, validation, structured errors, a local lock, and a backup. By the end, you should be able to explain what each protection catches and what remains unsafe across devices.
 
 ## Prerequisites
 
-Complete [Chapter 2](02-building-your-first-mcp-server.md), or read its core, JSON adapter, and MCP server sections. Use Node.js 20 or newer, npm, Git, and a TaskHub checkout containing commits `29a1fea` and `1ee220c`. The commands below work in PowerShell, Bash, or zsh from the repository root. Run tests against ignored fixture data, not your personal `.taskhub/tasks.json`.
+Use the disposable project from [Chapter 2](02-building-your-first-mcp-server.md), Node.js 20 or newer, and npm. Keep personal task data out of this exercise. Leave Chapter 2's `package.json` and folder layout in place. Codex is needed only if you also try natural-language calls.
 
-To see the exact change set:
+## Why these changes matter
 
-```text
-git diff --stat 29a1fea 1ee220c -- packages/core integrations/codex tests
-git show 1ee220c:docs/decisions/0003-revisioned-task-writes.md
-```
+Suppose two callers read task revision 1. One saves an update, making revision 2. The other must see `CONFLICT` instead of overwriting it. Separately, if a create succeeds but the reply is lost, repeating the **same request with the same operation ID** should return the first task instead of creating a duplicate. A revision handles stale edits; an operation ID handles retries.
 
-These are shell commands; the `text` fence avoids implying they use a particular shell. The executable source at `1ee220c` is the reference when an excerpt omits surrounding code.
+Make these changes in your Chapter 2 directory:
 
-## Why Milestone 1 needed another pass
+| File | Action |
+| --- | --- |
+| `packages/core/validation.js` | Add shared input and stored-file checks. |
+| `packages/core/tasks.js` | Replace the Chapter 2 task core. |
+| `packages/core/json-file-store.js` | Replace the Chapter 2 JSON adapter. |
+| `integrations/codex/server.js` | Replace the Chapter 2 MCP adapter. |
+| `tests/tasks.test.js` and `tests/mcp.test.js` | Update the tests for the new write arguments. |
 
-| Milestone 1 behavior | Failure mode | Milestone 2 response |
-| --- | --- | --- |
-| A task had no revision. | A stale client could overwrite a newer edit. | `update` and `complete` compare `expectedRevision` with the current task. |
-| `create` had no operation ID. | Retrying after a lost response could create a second task. | Every write has a stable UUID and a durable operation ledger. |
-| The file contained only `version: 1` and `tasks`. | A newer reader needed a safe path from old data. | Read version 1 in memory; migrate on the first successful write. |
-| The store checked the top-level version and task array. | A malformed task could reach the core. | Validate task fields, metadata, and operation records on read. |
-| The MCP adapter returned plain text errors. | A caller could not reliably distinguish conflict from bad input. | Return a code and details in `structuredContent` and JSON text. |
-| Writes were serialized within one store instance. | Another process could write the same file at the same time. | An exclusive local `.lock` file rejects overlapping writes. |
-| A rename replaced the primary file without a backup. | Damage or a missing primary could look like lost data. | Keep the previous valid file as `.bak` and require manual recovery. |
+## 1. Add shared validation
 
-The two most important races are different:
-
-```mermaid
-sequenceDiagram
-    participant A as Client A
-    participant B as Client B
-    participant Core as Task core
-    participant File as Local store
-    A->>Core: Read task, revision 1
-    B->>Core: Update with expectedRevision 1, operationId X
-    Core->>File: Save revision 2
-    A->>Core: Update with expectedRevision 1
-    Core-->>A: CONFLICT + current revision 2
-    Note over B,File: B retries operationId X and gets its original result
-```
-
-The stale edit needs a **revision check**. A repeated request after an uncertain response needs an **idempotency key**. One mechanism does not replace the other.
-
-Milestone 1's `create` accepted only task fields, so a second call with the same title was another create request. Milestone 2 changes the call to `create({ operationId, ...input })` and stores the result under that ID. Compare the full versions with:
-
-```text
-git diff 29a1fea 1ee220c -- packages/core/tasks.js
-```
-
-## Task revisions and optimistic concurrency
-
-Milestone 2 adds a positive `revision` to each task. A new task starts at 1. An update increments it, as does the first completion. A caller lists tasks to obtain the current revision, then supplies `expectedRevision` when updating or completing. The user does not need to know the number.
-
-This is the exact conflict check in `packages/core/tasks.js` at `1ee220c`:
+Create `packages/core/validation.js` with the following code. Chapter 2 checked inputs in the core and some arguments in the MCP schemas. This module makes the core responsible for application checks and also validates records read from disk. An invalid file must fail rather than appear to be an empty task list.
 
 ```javascript
-function findTask(doc, id, expectedRevision) {
-  const index = doc.tasks.findIndex(task => task.id === id);
-  if (index < 0) throw new TaskHubError('NOT_FOUND', 'Task not found');
-  const current = doc.tasks[index];
-  if (current.revision !== expectedRevision) throw new TaskHubError('CONFLICT', 'Task changed since it was read', { current });
-  return index;
+export class TaskHubError extends Error {
+  constructor(code, message, details = {}) { super(message); this.code = code; this.details = details; }
 }
-```
-
-The check and write run inside one store transaction. On a conflict, no task update is saved and the error includes the current task for review. A client should explain the difference before attempting a new edit. The local Codex tool instructions say to list first and ask before retrying a conflict.
-
-## Stable operation IDs and idempotent writes
-
-Each new write now carries a caller-generated UUID `operationId`. Keep that ID when retrying the **same** operation; generate a new one for a different operation. The core normalizes arguments, serializes the operation kind and arguments as a comparison string, and checks the persisted ledger before applying it:
-
-```javascript
-const prior = doc.operations[operationId];
-if (prior) {
-  if (prior.signature !== signature) throw new TaskHubError('OPERATION_ID_REUSED', 'Operation ID was used with different arguments');
-  return { changed: false, result: prior.result };
+export function uuid(value, name) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))
+    throw new TaskHubError('INVALID_INPUT', name + ' must be a UUID');
+  return value.toLowerCase();
 }
-const result = apply(doc);
-doc.storeRevision++;
-doc.operations[operationId] = { signature, result };
-return { changed: true, result };
-```
-
-This excerpt is from `TaskHub.write` at `1ee220c`. Reusing the ID with the same normalized arguments returns the original result, even after a server restart. Reusing it for different arguments returns `OPERATION_ID_REUSED`. The ledger grows with each distinct write; Milestone 2 does not define a pruning policy.
-
-A failed rename can make the result uncertain: the file may or may not contain the write. The core looks up the operation ID after `OUTCOME_UNKNOWN`. If it finds the matching persisted signature, it returns that result. Otherwise it preserves the error so the caller can retry with the **same ID**, rather than inventing another create request. The test suite covers both branches with a test store.
-
-## Version 2 data and migration
-
-The local file changes from `{ "version": 1, "tasks": [...] }` to this shape:
-
-```json
-{
-  "version": 2,
-  "storeRevision": 1,
-  "tasks": ["task records, each with a revision"],
-  "operations": { "operation UUID": { "signature": "...", "result": {} } }
+export function revision(value, name) {
+  if (!Number.isSafeInteger(value) || value < 1) throw new TaskHubError('INVALID_INPUT', name + ' must be a positive integer');
+  return value;
 }
-```
-
-This is a shape illustration, not a valid file to paste into TaskHub. The actual file contains complete task and operation records. `validateDocument` reads a valid version 1 file into a version 2 **in-memory** shape and gives its tasks revision 1. Reading does not rewrite the file. The first confirmed write saves version 2 and keeps the former version 1 file as `.bak`. Validation and conflict failures leave version 1 untouched; if a save reports `OUTCOME_UNKNOWN`, inspect its operation result rather than assuming the file was or was not migrated. The test named `version 1 is read and migrated on first successful write, preserving fields` checks the original ID and timestamp and the backup's version.
-
-`storeRevision` records each distinct successful write to the file. It is not the same as a task's revision: updating one task changes that task's revision, while a write to any task changes `storeRevision`.
-
-## Validate inputs and data already on disk
-
-Milestone 1 validated some tool inputs and task fields. Milestone 2 places application validation in `packages/core/validation.js`, so the core and MCP adapter share error codes. The exact normalization entry points are:
-
-```javascript
 export function normalizeCreate(input) {
   only(input, ['title', 'notes', 'dueDate']);
   return { title: title(input.title), notes: notes(input.notes ?? ''), dueDate: dueDate(input.dueDate ?? null) };
@@ -132,31 +54,284 @@ export function normalizeUpdate(input) {
   if (!Object.keys(out).length) throw new TaskHubError('INVALID_INPUT', 'Provide at least one field to update');
   return out;
 }
+function only(value, names) {
+  if (!value || typeof value !== 'object' || Object.keys(value).some(key => !names.includes(key)))
+    throw new TaskHubError('INVALID_INPUT', 'Unsupported input field');
+}
+function title(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 200)
+    throw new TaskHubError('INVALID_INPUT', 'title must be 1 to 200 characters');
+  return value.trim();
+}
+function notes(value) {
+  if (typeof value !== 'string' || value.length > 10000)
+    throw new TaskHubError('INVALID_INPUT', 'notes must be at most 10000 characters');
+  return value;
+}
+function dueDate(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+      Number.isNaN(Date.parse(value + 'T00:00:00Z')) ||
+      new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) !== value)
+    throw new TaskHubError('INVALID_INPUT', 'dueDate must be a real YYYY-MM-DD date or null');
+  return value;
+}
+export function validateDocument(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.tasks))
+    throw new TaskHubError('DATA_CORRUPT', 'Task data is invalid');
+  if (data.version !== 1 && data.version !== 2)
+    throw new TaskHubError('UNSUPPORTED_VERSION', 'Unsupported task data version');
+  const ids = new Set();
+  const tasks = data.tasks.map(task => {
+    try {
+      const id = uuid(task.id, 'id');
+      if (id[14] !== '4') throw new Error('task ID must be UUID v4');
+      if (ids.has(id)) throw new Error('duplicate ID');
+      ids.add(id);
+      const fields = normalizeCreate({ title: task.title, notes: task.notes, dueDate: task.dueDate });
+      if (fields.title !== task.title || fields.notes !== task.notes ||
+          (task.status !== 'open' && task.status !== 'completed')) throw new Error('invalid task');
+      for (const stamp of [task.createdAt, task.updatedAt])
+        if (typeof stamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(stamp) ||
+            Number.isNaN(Date.parse(stamp))) throw new Error('invalid timestamp');
+      if (data.version === 2) revision(task.revision, 'revision');
+      return { ...task, revision: data.version === 1 ? 1 : task.revision };
+    } catch { throw new TaskHubError('DATA_CORRUPT', 'Task data contains an invalid record'); }
+  });
+  if (data.version === 2 && (!Number.isSafeInteger(data.storeRevision) || data.storeRevision < 0 ||
+      !data.operations || typeof data.operations !== 'object' || Array.isArray(data.operations)))
+    throw new TaskHubError('DATA_CORRUPT', 'Task data metadata is invalid');
+  if (data.version === 2) {
+    for (const [key, entry] of Object.entries(data.operations)) {
+      try {
+        uuid(key, 'operationId');
+        if (!entry || typeof entry.signature !== 'string' || !entry.result ||
+            typeof entry.result !== 'object' || !ids.has(entry.result.id)) throw new Error('operation');
+        normalizeCreate({ title: entry.result.title, notes: entry.result.notes, dueDate: entry.result.dueDate });
+        revision(entry.result.revision, 'result revision');
+        if (entry.result.status !== 'open' && entry.result.status !== 'completed') throw new Error('result status');
+      } catch { throw new TaskHubError('DATA_CORRUPT', 'Task data contains an invalid operation record'); }
+    }
+  }
+  return { version: 2, storeRevision: data.version === 1 ? 0 : data.storeRevision,
+    tasks, operations: data.version === 1 ? {} : data.operations };
+}
 ```
 
-Titles must be nonempty and at most 200 characters; notes can be at most 10,000 characters; due dates must be real `YYYY-MM-DD` dates or `null`. UUIDs and positive expected revisions are checked in the core. The MCP adapter deliberately accepts broad input values and passes them to that shared validation. Requests that reach the core receive the same application error shape; errors rejected by the MCP SDK before the handler runs may differ.
+`normalizeCreate` and `normalizeUpdate` reject bad task fields. `validateDocument` checks both version 1 and version 2 files. It converts a valid version 1 file to version 2 **in memory**; merely reading it does not change the file on disk. The stored operation ledger is checked too.
 
-The file is untrusted input too. `JsonFileStore.read()` calls `validateDocument` before returning records. That function checks version, task IDs and fields, timestamps, revisions, metadata, and operation records. Bad JSON yields `DATA_CORRUPT`; an unsupported format yields `UNSUPPORTED_VERSION`. Neither becomes an empty task list.
+## 2. Replace the task core
 
-For example, the stored-task check rejects missing fields and duplicate IDs before returning a task:
+Replace `packages/core/tasks.js` from Chapter 2 with this file:
 
 ```javascript
-const id = uuid(task.id, 'id');
-if (id[14] !== '4') throw new Error('task ID must be UUID v4');
-if (ids.has(id)) throw new Error('duplicate ID');
-ids.add(id);
-const fields = normalizeCreate({ title: task.title, notes: task.notes, dueDate: task.dueDate });
-if (fields.title !== task.title || fields.notes !== task.notes ||
-    (task.status !== 'open' && task.status !== 'completed')) throw new Error('invalid task');
+import { randomUUID } from 'node:crypto';
+import { TaskHubError, normalizeCreate, normalizeUpdate, uuid, revision } from './validation.js';
+
+export class TaskHub {
+  constructor(store, { now = () => new Date().toISOString(), id = randomUUID } = {}) {
+    this.store = store;
+    this.now = now;
+    this.id = id;
+  }
+  async list() { return (await this.store.read()).tasks; }
+  async create({ operationId, ...input }) {
+    operationId = uuid(operationId, 'operationId');
+    const args = normalizeCreate(input);
+    return this.write(operationId, 'create', args, doc => {
+      const stamp = this.now();
+      const task = { id: this.id(), ...args, status: 'open', revision: 1, createdAt: stamp, updatedAt: stamp };
+      doc.tasks.push(task);
+      return task;
+    });
+  }
+  async update({ operationId, id, expectedRevision, ...input }) {
+    operationId = uuid(operationId, 'operationId'); id = uuid(id, 'id'); revision(expectedRevision, 'expectedRevision');
+    const changes = normalizeUpdate(input);
+    const args = { id, expectedRevision, ...changes };
+    return this.write(operationId, 'update', args, doc => {
+      const index = findTask(doc, id, expectedRevision);
+      const task = { ...doc.tasks[index], ...changes, revision: doc.tasks[index].revision + 1, updatedAt: this.now() };
+      doc.tasks[index] = task;
+      return task;
+    });
+  }
+  async complete({ operationId, id, expectedRevision, ...extra }) {
+    if (Object.keys(extra).length) throw new TaskHubError('INVALID_INPUT', 'Unsupported input field');
+    operationId = uuid(operationId, 'operationId'); id = uuid(id, 'id'); revision(expectedRevision, 'expectedRevision');
+    const args = { id, expectedRevision };
+    return this.write(operationId, 'complete', args, doc => {
+      const index = findTask(doc, id, expectedRevision);
+      const current = doc.tasks[index];
+      const task = current.status === 'completed' ? current :
+        { ...current, status: 'completed', revision: current.revision + 1, updatedAt: this.now() };
+      doc.tasks[index] = task;
+      return task;
+    });
+  }
+  async write(operationId, kind, args, apply) {
+    const signature = JSON.stringify({ kind, args });
+    try {
+      return await this.store.transact(doc => {
+        const prior = doc.operations[operationId];
+        if (prior) {
+          if (prior.signature !== signature) throw new TaskHubError('OPERATION_ID_REUSED', 'Operation ID was used with different arguments');
+          return { changed: false, result: prior.result };
+        }
+        const result = apply(doc);
+        doc.storeRevision++;
+        doc.operations[operationId] = { signature, result };
+        return { changed: true, result };
+      });
+    } catch (error) {
+      if (error.code !== 'OUTCOME_UNKNOWN') throw error;
+      try {
+        const prior = (await this.store.read()).operations[operationId];
+        if (prior?.signature === signature) return prior.result;
+      } catch { /* preserve uncertain outcome */ }
+      throw error;
+    }
+  }
+}
+function findTask(doc, id, expectedRevision) {
+  const index = doc.tasks.findIndex(task => task.id === id);
+  if (index < 0) throw new TaskHubError('NOT_FOUND', 'Task not found');
+  const current = doc.tasks[index];
+  if (current.revision !== expectedRevision) throw new TaskHubError('CONFLICT', 'Task changed since it was read', { current });
+  return index;
+}
 ```
 
-This is an exact excerpt from `validateDocument`; the enclosing function converts these failures to `DATA_CORRUPT`.
+A new task starts at `revision: 1`. `update` and `complete` require `expectedRevision`; if the saved revision differs, `findTask` returns `CONFLICT` with the current task. Codex can obtain that revision by listing tasks, so the user need not supply it.
 
-## Structured MCP errors
+Every write also requires a UUID `operationId`. `TaskHub.write` records the operation's arguments and result in the same store transaction as the task change. Repeating the same operation ID and arguments returns the saved result. Reusing the ID for different arguments returns `OPERATION_ID_REUSED`. If a save outcome is uncertain, the core reads the ledger to see whether it landed. Keep the same ID for any retry of that request.
 
-The MCP adapter now returns a consistent envelope. This exact excerpt comes from `integrations/codex/server.js` at `1ee220c`:
+## 3. Replace the JSON adapter
+
+Replace `packages/core/json-file-store.js` from Chapter 2 with this file:
 
 ```javascript
+import { copyFile, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { TaskHubError, validateDocument } from './validation.js';
+
+export class JsonFileStore {
+  constructor(path) { this.path = path; this.pending = Promise.resolve(); }
+
+  async read() {
+    try {
+      return validateDocument(JSON.parse(await readFile(this.path, 'utf8')));
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        try {
+          await readFile(this.path + '.bak');
+          throw new TaskHubError('RECOVERY_REQUIRED', 'Primary task data is missing; inspect the backup before recovery');
+        } catch (backupError) {
+          if (backupError.code !== 'ENOENT') throw backupError;
+        }
+        return { version: 2, storeRevision: 0, tasks: [], operations: {} };
+      }
+      if (error instanceof SyntaxError) throw new TaskHubError('DATA_CORRUPT', 'Task data is not valid JSON; inspect the backup before recovery');
+      throw error;
+    }
+  }
+
+  async transact(transform) {
+    const run = this.pending.then(async () => {
+      await mkdir(dirname(this.path), { recursive: true });
+      const lockPath = this.path + '.lock';
+      let lock;
+      try { lock = await open(lockPath, 'wx', 0o600); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw new TaskHubError('STORE_LOCKED', 'Task data is in use; retry later or inspect the stale lock');
+        throw error;
+      }
+      try {
+        const document = await this.read();
+        const { changed, result } = transform(document);
+        if (!changed) return result;
+        const temporary = this.path + '.' + randomUUID() + '.tmp';
+        try {
+          const file = await open(temporary, 'wx', 0o600);
+          try {
+            await file.writeFile(JSON.stringify(document, null, 2) + '\n');
+            await file.sync();
+          } finally { await file.close(); }
+          // Never back up invalid data or replace an unreadable primary.
+          let hasPrimary = true;
+          try { await readFile(this.path); } catch (error) {
+            if (error.code === 'ENOENT') hasPrimary = false;
+            else throw error;
+          }
+          if (hasPrimary) {
+            const backupTemp = this.path + '.' + randomUUID() + '.backup.tmp';
+            try {
+              await copyFile(this.path, backupTemp);
+              await replaceWithRetry(backupTemp, this.path + '.bak');
+            } finally { await rm(backupTemp, { force: true }); }
+          }
+          try { await replaceWithRetry(temporary, this.path); }
+          catch { throw new TaskHubError('OUTCOME_UNKNOWN', 'Could not confirm whether task data was saved; retry with the same operation ID'); }
+          return result;
+        } finally { await rm(temporary, { force: true }); }
+      } finally {
+        await lock.close();
+        await rm(lockPath, { force: true });
+      }
+    });
+    this.pending = run.catch(() => {});
+    return run;
+  }
+
+  async readBackup() {
+    try { return validateDocument(JSON.parse(await readFile(this.path + '.bak', 'utf8'))); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw new TaskHubError('BACKUP_NOT_FOUND', 'No task data backup exists');
+      if (error instanceof SyntaxError) throw new TaskHubError('DATA_CORRUPT', 'Task data backup is not valid JSON');
+      throw error;
+    }
+  }
+}
+
+async function replaceWithRetry(source, destination) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await rename(source, destination); }
+    catch (error) {
+      if (error.code !== 'EPERM' || attempt === 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}
+```
+
+The Chapter 2 store returned only a task array and wrote `{ "version": 1, "tasks": [...] }`. The new `read()` returns a validated document with `version`, `storeRevision`, `tasks`, and `operations`. The first successful write to an old version 1 file saves version 2 and keeps the old file as `.bak`. A failed validation or conflict does not migrate it.
+
+`transact()` queues calls within the process and creates an exclusive `.lock` file so another cooperating local process cannot write at the same time. It syncs a temporary file, saves the previous valid primary as `.bak`, then replaces the primary. A corrupt primary produces `DATA_CORRUPT`. If the primary is missing but a backup exists, `RECOVERY_REQUIRED` stops the store from silently starting over. `readBackup()` lets you inspect the backup; restoration is manual.
+
+## 4. Replace the MCP adapter
+
+Replace `integrations/codex/server.js` from Chapter 2 with this file:
+
+```javascript
+import { resolve } from 'node:path';
+import { McpServer } from '@modelcontextprotocol/server';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import * as z from 'zod/v4';
+import { TaskHub } from '../../packages/core/tasks.js';
+import { JsonFileStore } from '../../packages/core/json-file-store.js';
+import { TaskHubError } from '../../packages/core/validation.js';
+
+const dataFile = resolve(process.env.TASKHUB_DATA_FILE ?? '.taskhub/tasks.json');
+const tasks = new TaskHub(new JsonFileStore(dataFile));
+// Core validation owns application errors so all tool calls share one response shape.
+const operationId = z.unknown().describe('UUID, stable across retries of this write');
+const taskId = z.unknown().describe('Task UUID from list_tasks');
+const expectedRevision = z.unknown().describe('Current positive integer revision from list_tasks');
+const title = z.unknown().describe('Nonempty title, at most 200 characters');
+const notes = z.unknown().describe('Text, at most 10000 characters');
+const dueDate = z.unknown().describe('Real YYYY-MM-DD date or null');
+
 function response(body, isError = false) {
   return { isError, content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body };
 }
@@ -170,67 +345,70 @@ function handler(operation) {
     }
   };
 }
+serveStdio(() => {
+  const server = new McpServer({ name: 'taskhub', version: '0.2.0',
+    instructions: 'Only create tasks on explicit user request. Never save examples or hypothetical tasks. Before update or complete, list tasks to obtain the current revision; the user need not provide it. Use a fresh UUID operationId for each new write and reuse it unchanged for retries. On CONFLICT, explain the current state and ask before retrying. A due date never schedules an event.' });
+  server.registerTool('list_tasks', {
+    description: 'List saved TaskHub tasks, including their current revisions. Read only.',
+    inputSchema: z.object({})
+  }, handler(() => tasks.list()));
+  server.registerTool('create_task', {
+    description: 'Create a task ONLY on explicit user request. Never create examples. Generate a UUID operationId once per requested write and reuse it on retries.',
+    inputSchema: z.object({ operationId, title, notes: notes.optional(), dueDate: dueDate.optional() }).passthrough()
+  }, handler(input => tasks.create(input)));
+  server.registerTool('update_task', {
+    description: 'Update a task after an explicit request. First list tasks to obtain expectedRevision. Generate a UUID operationId once and reuse it on retries. On conflict, do not overwrite.',
+    inputSchema: z.object({ operationId, id: taskId, expectedRevision, title: title.optional(),
+      notes: notes.optional(), dueDate: dueDate.optional() }).passthrough()
+  }, handler(input => tasks.update(input)));
+  server.registerTool('complete_task', {
+    description: 'Complete a task after an explicit request. First list tasks to obtain expectedRevision. Generate a UUID operationId once and reuse it on retries. On conflict, do not overwrite.',
+    inputSchema: z.object({ operationId, id: taskId, expectedRevision }).passthrough()
+  }, handler(input => tasks.complete(input)));
+  return server;
+});
 ```
 
-For example, a conflict produces `isError: true` and a body with `ok: false`, `error.code: "CONFLICT"`, and `error.current`. Text content carries the same JSON for clients that read text results. Unexpected exceptions become a generic `STORAGE_ERROR` rather than exposing an internal stack trace. [OpenAI's MCP server guidance](https://developers.openai.com/plugins/build/mcp-server) discusses structured and model-readable results; TaskHub's codes are application-specific, not MCP protocol error codes.
+The four tool names stay the same. Each write now carries `operationId`; update and complete also carry `expectedRevision`. The server tells Codex to list before editing and to reuse an operation ID on retry. Those descriptions guide natural-language behavior; they do not prove that the user authorized a write.
 
-## Local locking, backup, and recovery
+The handler returns `{ ok: true, data }` on success. For an application failure it returns `{ ok: false, error: { code, message, ...details } }`, both as JSON text and `structuredContent`, with `isError: true` for failures. Unexpected exceptions become `STORAGE_ERROR` without exposing an internal stack trace. These are TaskHub application codes, not MCP protocol error codes. SDK input rejection before the handler may have a different response shape.
 
-Inside `JsonFileStore.transact`, Milestone 2 creates the lock file exclusively:
+## 5. Update and run the tests
 
-```javascript
-const lockPath = this.path + '.lock';
-let lock;
-try { lock = await open(lockPath, 'wx', 0o600); }
-catch (error) {
-  if (error.code === 'EEXIST') throw new TaskHubError('STORE_LOCKED', 'Task data is in use; retry later or inspect the stale lock');
-  throw error;
-}
-```
+Chapter 2's tests call the write methods without operation IDs, so they will fail against the new core. Replace `tests/tasks.test.js` with the [Milestone 2 task tests](https://github.com/stacybro/Extending-Codex/blob/1ee220cfa814ed8c0bb3c25927f1e367aaa0830f/tests/tasks.test.js) and `tests/mcp.test.js` with the [Milestone 2 MCP tests](https://github.com/stacybro/Extending-Codex/blob/1ee220cfa814ed8c0bb3c25927f1e367aaa0830f/tests/mcp.test.js). The test files use disposable data under the ignored `.taskhub/test` directory. They check conflicts, same-ID retries, migration, invalid data, lock and backup failures, uncertain outcomes, and MCP calls across server restarts.
 
-A second cooperating local process that encounters the lock receives `STORE_LOCKED`. Writes within one process are also queued. The adapter writes and syncs a temporary file, copies the previous valid primary to `.bak`, then renames the temporary file to the primary. A lock left by a crash is **not** deleted automatically. Inspect the process and files before deciding it is stale. The automated test creates an existing lock file; it does not run two writer processes at once.
-
-If the primary file is corrupt, reads fail instead of returning `[]`. If it is missing while `.bak` exists, reads return `RECOVERY_REQUIRED` instead of starting an empty store. `readBackup()` validates and returns the backup for inspection. The implementation does not automatically restore it; doing so could discard a newer valid change. Avoid editing or deleting your personal task file while following this section.
-
-## Hands-on: reproduce and test the milestone
-
-In a clean **TaskHub checkout**, use the exact milestone. Do not switch a checkout that contains uncommitted work:
+From the Chapter 2 project directory, run:
 
 ```text
-git switch --detach 1ee220c
-npm ci
 npm test
 node --check integrations/codex/server.js
 ```
 
-The code excerpts above are exact sections of that commit; the checkout supplies their imports, surrounding methods, and test fixtures. `npm test` runs ten tests. Among them:
+With the complete files above and the updated tests, expect **10 passing tests and 0 failures**. For a quick mental check, these two calls should create only one task:
 
-| Test name in the milestone | What it demonstrates |
-| --- | --- |
-| `every write is idempotent and rejects operation ID reuse with different arguments` | Same-ID retries return the saved result; changed arguments are rejected. |
-| `stale revisions conflict without overwriting and missing IDs fail` | A stale edit returns `CONFLICT` and leaves the newer title intact. |
-| `version 1 is read and migrated on first successful write, preserving fields` | Read leaves version 1 on disk; a write creates version 2 and a version 1 backup. |
-| `corrupt data is never replaced with an empty list; backup remains inspectable` | Corrupt primary data blocks writes and leaves a readable backup. |
-| `validation, lock conflict, and persistence failure` | Bad input and an existing lock fail; a backup-path failure leaves the saved task unchanged. |
-| `uncertain outcome resolves from persisted operation or remains explicit` | A matching ledger result resolves ambiguity; otherwise `OUTCOME_UNKNOWN` remains visible. |
-| `MCP server lists tools and persists a task across process restarts` | MCP discovery, retry after restart, structured conflict, missing ID, and invalid input. |
+```javascript
+const operationId = randomUUID();
+const first = await hub.create({ operationId, title: 'Review tutorial' });
+const retry = await hub.create({ operationId, title: 'Review tutorial' });
+// retry.id === first.id
+```
 
-The [development journal](../development-journal.md#2026-11-07--reliable-local-write-contract-verified-locally) records **10 passing tests** and one isolated fresh Codex session that created, listed, updated, and completed a test task. In that session, discussing a hypothetical example did not create another task. An earlier fresh session with `approval: never` could list but did not create a task because the write was rejected; it is not evidence of a storage failure.
+`randomUUID` comes from `node:crypto`; `hub` is a `TaskHub` using a disposable store, as in the test fixture. A new operation ID would mean a new create request.
 
 ## Limitations
 
-The local lock only coordinates processes that use this file path and honor the lock. It does not provide cloud conditional writes, account ownership, permissions, or cross-device sync. The later Drive adapter checks file versions before upload, but another device can write after that check. Chapter 5 explains this remaining risk; second-computer behavior has not been verified.
+The `.lock` file only coordinates cooperating processes using the same local path. It cannot protect writes from another computer. A crash can leave a stale lock; inspect the process and files before removing it. The `.bak` file is another copy of private task data, so keep it and the primary file out of Git. The operation ledger grows with every distinct write; Milestone 2 does not prune it.
 
-Stable operation IDs and revisions improve the write contract; they do not prove the user explicitly requested a task. Codex still relies on project and tool guidance for natural-language intent, and the local MCP server does not authenticate users. Keep the primary file and its `.bak` backup out of Git and protect the directory with suitable local permissions; a backup is another copy of private task data. Cloud writes must define and enforce authorization separately. A due date still does not create a Calendar event.
+Revisions and operation IDs do not establish user identity or prove explicit intent. The local MCP server does not authenticate users. A due date still does not authorize a Calendar event. [Chapter 5](05-integrating-google-drive.md) adds a Drive adapter but does not verify safe simultaneous writes across devices.
 
 ## Next steps
 
-[Chapter 4](04-choosing-cloud-storage.md) explains the storage and OAuth architecture; [Chapter 5](05-integrating-google-drive.md) applies this write contract to a disposable Drive file. The local write contract does not replace authorization or user intent checks.
+[Chapter 4](04-choosing-cloud-storage.md) explains the choice of Google Drive and how OAuth fits the architecture.
 
 ## Verified Against
 
-- **Milestone 1:** `29a1fea36a45b352b136413c9eae3fbf58d9be6c`, the Chapter 2 local JSON and MCP implementation.
-- **Milestone 2:** `1ee220cfa814ed8c0bb3c25927f1e367aaa0830f`, including [ADR 0003](../decisions/0003-revisioned-task-writes.md), the core, store, validation module, MCP adapter, and tests.
-- **Checks for this chapter:** six source excerpts matched `1ee220c`; the application and test files matched that commit at the time of this review, and `npm test` passed 10 tests with 0 failures. `node --check integrations/codex/server.js` passed, and the Mermaid diagram parsed successfully. The manual Codex session is documented in the journal and was not repeated for this chapter. Cloud, cross-device, and multi-account behavior were unverified at Milestone 2; Chapter 5 covers the later one-computer Drive checks.
+- Chapter 2 source: Milestone 1 `29a1fea36a45b352b136413c9eae3fbf58d9be6c`.
 
-<script type="module" src="../assets/render-mermaid.js"></script>
+- Complete implementation files and test links above: [Milestone 2 `1ee220cfa814ed8c0bb3c25927f1e367aaa0830f`](https://github.com/stacybro/Extending-Codex/commit/1ee220cfa814ed8c0bb3c25927f1e367aaa0830f). The [development journal](../development-journal.md#2026-11-07--reliable-local-write-contract-verified-locally) records 10 passing tests and a local Codex check at that milestone.
+
+- The milestone checks did not establish cloud or cross-device behavior. The test for an existing local lock did not run two writer processes simultaneously.
