@@ -34,7 +34,7 @@ Likewise, a due date does not authorize a Calendar event or notification. Schedu
 
 ## Example architecture: TaskHub's local flow
 
-TaskHub first implemented task operations through an MCP server and a local JSON file. Follow the solid arrows for that path. Dashed arrows show project guidance and future ideas. Chapter 5 covers the later Drive adapter; this diagram does not show it.
+TaskHub first implemented task operations through an MCP server and a local JSON file. Follow the solid arrows for that path. Dashed arrows show project guidance and future ideas. Chapter 4 covers the later Drive adapter; this diagram does not show it.
 
 ```mermaid
 flowchart LR
@@ -73,9 +73,9 @@ The first request should not call `add_note`; the second may. The worked result 
 
 ## Limitations and verification still needed
 
-This chapter explains boundaries using the Milestone 1 local flow rather than walking through the tools. The implementation is in commit `29a1fea`. Chapter 5 covers the later Drive adapter in `bd13797`; a reusable skill and cross-device workflow have not been verified. The [development journal](../development-journal.md) records the local verification.
+This chapter explains boundaries using the Milestone 1 local flow rather than walking through the tools. The implementation is in commit `29a1fea`. Chapter 4 covers the later Drive adapter in `bd13797`; a reusable skill and cross-device workflow have not been verified. The [development journal](../development-journal.md) records the local verification.
 
-The local tests and Codex check do not prove that every caller has explicit user intent: `create_task` relies on Codex following guidance. The local MCP server does not authenticate or authorize users, and the Milestone 1 JSON store coordinates writes only within one store instance. Chapter 5 covers the later Drive adapter and its OAuth and file checks. A one-computer test cannot establish cross-device behavior.
+The local tests and Codex check do not prove that every caller has explicit user intent: `create_task` relies on Codex following guidance. The local MCP server does not authenticate or authorize users, and the Milestone 1 JSON store coordinates writes only within one store instance. Chapter 4 covers the later Drive adapter and its OAuth and file checks. A one-computer test cannot establish cross-device behavior.
 
 Official product and protocol details can change. Recheck the linked OpenAI documentation when implementing or publishing the hands-on integration chapters.
 

@@ -399,11 +399,11 @@ const retry = await hub.create({ operationId, title: 'Review tutorial' });
 
 The `.lock` file only coordinates cooperating processes using the same local path. It cannot protect writes from another computer. A crash can leave a stale lock; inspect the process and files before removing it. The `.bak` file is another copy of private task data, so keep it and the primary file out of Git. The operation ledger grows with every distinct write; Milestone 2 does not prune it.
 
-Revisions and operation IDs do not establish user identity or prove explicit intent. The local MCP server does not authenticate users. A due date still does not authorize a Calendar event. [Chapter 5](05-integrating-google-drive.md) adds a Drive adapter but does not verify safe simultaneous writes across devices.
+Revisions and operation IDs do not establish user identity or prove explicit intent. The local MCP server does not authenticate users. A due date still does not authorize a Calendar event. [Chapter 4](04-choosing-cloud-storage.md) adds a Drive adapter but does not verify safe simultaneous writes across devices.
 
 ## Next steps
 
-[Chapter 4](04-choosing-cloud-storage.md) explains the choice of Google Drive and how OAuth fits the architecture.
+[Chapter 4](04-choosing-cloud-storage.md) connects the same MCP tools to a disposable Google Drive JSON file.
 
 ## Verified Against
 
