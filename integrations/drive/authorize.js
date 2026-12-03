@@ -12,9 +12,9 @@ if (!['auth', 'pick'].includes(action) || !['personal', 'work'].includes(account
   console.error('Set TASKHUB_DRIVE_ACCOUNT=personal|work and run: node integrations/drive/authorize.js auth|pick');
   process.exit(2);
 }
-const profileDir = join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'TaskHub', 'drive-poc');
+const profileDir = join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'TaskHub', 'production');
 const credentialsFile = resolve(process.env.TASKHUB_DRIVE_CREDENTIALS_FILE ?? join(profileDir, 'oauth-client.json'));
-const stateFile = resolve(process.env.TASKHUB_DRIVE_STATE_FILE ?? join(profileDir, 'poc-state.json'));
+const stateFile = resolve(process.env.TASKHUB_DRIVE_STATE_FILE ?? join(profileDir, 'oauth-state.json'));
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 for (const path of [credentialsFile, stateFile]) {
   const inside = relative(repositoryRoot, path);

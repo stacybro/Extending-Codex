@@ -14,9 +14,9 @@ const mode = process.env.TASKHUB_STORAGE ?? 'local';
 if (mode !== 'local' && mode !== 'drive') throw new TaskHubError('INVALID_CONFIG', 'TASKHUB_STORAGE must be local or drive');
 const profileDir = join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'TaskHub');
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
-const credentialsFile = resolve(process.env.TASKHUB_DRIVE_CREDENTIALS_FILE ?? join(profileDir, 'drive-poc', 'oauth-client.json'));
-const stateFile = resolve(process.env.TASKHUB_DRIVE_STATE_FILE ?? join(profileDir, 'drive-poc', 'poc-state.json'));
-const backupDir = resolve(process.env.TASKHUB_DRIVE_BACKUP_DIR ?? join(profileDir, 'drive-backups'));
+const credentialsFile = resolve(process.env.TASKHUB_DRIVE_CREDENTIALS_FILE ?? join(profileDir, 'production', 'oauth-client.json'));
+const stateFile = resolve(process.env.TASKHUB_DRIVE_STATE_FILE ?? join(profileDir, 'production', 'oauth-state.json'));
+const backupDir = resolve(process.env.TASKHUB_DRIVE_BACKUP_DIR ?? join(profileDir, 'production', 'backups'));
 if (mode === 'drive') {
   for (const path of [credentialsFile, stateFile, backupDir]) {
     const inside = relative(repositoryRoot, path);

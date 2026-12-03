@@ -1,6 +1,20 @@
 # Google Drive storage setup and recovery
 
-TaskHub defaults to local JSON storage. Drive mode uses one regular JSON file in the user's personal Google Drive and never falls back to local storage. The file must contain a valid TaskHub version 2 document. Do not point Drive mode at the real local `.taskhub/tasks.json`; migration of real data requires a separate explicit decision.
+For a step-by-step first installation or additional-computer installation on Windows, macOS, or Linux, see the [TaskHub installation guide](../install-taskhub.md).
+
+TaskHub defaults to local JSON storage. Drive mode uses one regular JSON file in the user's personal Google Drive and never falls back to local storage. The file must contain a valid TaskHub version 2 document. The local `.taskhub/tasks.json` remains separate; switching storage modes does not migrate it.
+
+## Create the production store
+
+For a single personal Google account, create a **new Personal-mode** Google Cloud project and a **Desktop app** OAuth client using Google's [Personal-mode onboarding](https://support.google.com/cloud/answer/15544987). Enable the Google Drive API and Google Picker API for that project, and add only the `drive.file` scope. Personal mode is limited to the Google account that creates the project; it cannot be converted from the earlier External test project. Download the Desktop OAuth JSON to `%USERPROFILE%\AppData\Local\TaskHub\production\oauth-client.json`. Never put this file in Git or task data. The existing proof-of-concept project and disposable Drive file remain separate.
+
+Prepare a new empty version 2 document from the repository root:
+
+```powershell
+node integrations/drive/prepare-production.js empty "$HOME\AppData\Local\TaskHub\production\taskhub.json"
+```
+
+This command refuses to overwrite an existing file. To prepare a copy of local tasks instead, explicitly pass the local JSON path as the first argument; it validates and migrates version 1 data in the new output without changing the source. Upload the prepared JSON through your personal Google Drive as a **regular file**, not a Google Docs file. Keep its file ID outside Git. Confirm it has MIME type `application/json` before using the adapter. Do not reuse the disposable integration-test file.
 
 ## Configure an authorized computer
 
@@ -13,15 +27,38 @@ Set the following environment variables for the MCP server process. Use absolute
 | Setting | Value |
 | --- | --- |
 | `TASKHUB_STORAGE` | `drive` to use Drive, or `local` (the default) |
-| `TASKHUB_DRIVE_FILE_ID` | The TaskHub JSON file ID; use the disposable file until real-data migration is approved |
+| `TASKHUB_DRIVE_FILE_ID` | The new production TaskHub JSON file ID |
 | `TASKHUB_DRIVE_ACCOUNT` | `personal` |
-| `TASKHUB_DRIVE_CREDENTIALS_FILE` | Defaults to `%LOCALAPPDATA%\TaskHub\drive-poc\oauth-client.json` |
-| `TASKHUB_DRIVE_STATE_FILE` | Defaults to `%LOCALAPPDATA%\TaskHub\drive-poc\poc-state.json` |
-| `TASKHUB_DRIVE_BACKUP_DIR` | Defaults to `%LOCALAPPDATA%\TaskHub\drive-backups` |
+| `TASKHUB_DRIVE_CREDENTIALS_FILE` | Defaults to `%LOCALAPPDATA%\TaskHub\production\oauth-client.json` |
+| `TASKHUB_DRIVE_STATE_FILE` | Defaults to `%LOCALAPPDATA%\TaskHub\production\oauth-state.json` |
+| `TASKHUB_DRIVE_BACKUP_DIR` | Defaults to `%LOCALAPPDATA%\TaskHub\production\backups` |
 
-Keep separate local and Drive MCP registrations if both are needed; do not change the existing local registration's environment while testing Drive. The four tool names remain `list_tasks`, `create_task`, `update_task`, and `complete_task`. In local mode, `TASKHUB_DATA_FILE` retains its existing meaning. In Drive mode, it is ignored. A missing Drive configuration, offline network, expired authorization, unreadable file, or invalid task JSON fails the operation without switching stores.
+Use one `taskhub` MCP registration in Drive mode for normal use. The four tool names remain `list_tasks`, `create_task`, `update_task`, and `complete_task`. The old local data file remains on disk but is not connected to Codex. In local mode, `TASKHUB_DATA_FILE` retains its existing meaning. In Drive mode, it is ignored. A missing Drive configuration, offline network, expired authorization, unreadable file, or invalid task JSON fails the operation without switching stores. Set all credential, state, and backup paths explicitly to absolute paths in Codex's MCP configuration because the host process may provide a different `LOCALAPPDATA` value.
 
 For a PowerShell process launched by an MCP host, set `TASKHUB_STORAGE='drive'`, `TASKHUB_DRIVE_FILE_ID='<FILE_ID>'`, and `TASKHUB_DRIVE_ACCOUNT='personal'`. Set the three absolute file/directory paths above when their defaults do not match the machine. To return that MCP registration to local storage, remove `TASKHUB_STORAGE` or set it to `local`; set `TASKHUB_DATA_FILE` explicitly if its local path should not depend on the host's working directory. Restart the MCP process after changing its environment.
+
+On Windows, use these commands from the repository root after uploading the production JSON and copying its file ID from Drive. Replace the placeholder locally; do not paste the file ID or OAuth URL into chat. The OAuth commands require browser interaction with the personal Google account.
+
+```powershell
+$env:TASKHUB_DRIVE_FILE_ID = '<production-file-id>'
+$env:TASKHUB_DRIVE_ACCOUNT = 'personal'
+$env:TASKHUB_DRIVE_CREDENTIALS_FILE = "$HOME\AppData\Local\TaskHub\production\oauth-client.json"
+$env:TASKHUB_DRIVE_STATE_FILE = "$HOME\AppData\Local\TaskHub\production\oauth-state.json"
+$env:TASKHUB_DRIVE_BACKUP_DIR = "$HOME\AppData\Local\TaskHub\production\backups"
+node integrations/drive/authorize.js auth
+node integrations/drive/authorize.js pick
+node integrations/drive/check-production.js
+```
+
+The check prints only the task count, store revision, and Drive version. Expect zero tasks and store revision zero before making any production write. After it passes, register the production MCP server under the single `taskhub` name. If an older local `taskhub` entry exists, remove its registration first; this does not delete its local task file:
+
+```powershell
+codex mcp remove taskhub
+codex mcp add taskhub --env TASKHUB_STORAGE=drive --env "TASKHUB_DRIVE_FILE_ID=$env:TASKHUB_DRIVE_FILE_ID" --env TASKHUB_DRIVE_ACCOUNT=personal --env "TASKHUB_DRIVE_CREDENTIALS_FILE=$env:TASKHUB_DRIVE_CREDENTIALS_FILE" --env "TASKHUB_DRIVE_STATE_FILE=$env:TASKHUB_DRIVE_STATE_FILE" --env "TASKHUB_DRIVE_BACKUP_DIR=$env:TASKHUB_DRIVE_BACKUP_DIR" -- node "$PWD\integrations\codex\server.js"
+codex mcp get taskhub
+```
+
+Open a fresh Codex chat, then ask TaskHub to list tasks. If the new tool is unavailable, restart Codex and try again. Existing chats may still hold their earlier tool connections; use a fresh chat before making a production write. Do not create a production task merely to test registration. Use explicit requests for any later task creation, update, or completion.
 
 ## Write behavior and limits
 
@@ -29,7 +66,7 @@ Every operation reads the Drive file and validates its task document. Before eac
 
 Network failure or timeout during upload returns `OUTCOME_UNKNOWN`. The core reads the file again and checks the stable operation ID. If the operation is present with identical normalized arguments, it returns the saved result. If the result cannot be confirmed, it leaves the outcome unknown. Retry only with the same operation ID after rechecking; a new ID could duplicate a create. There is no offline queue or automatic merge.
 
-Backups are stored per write, named with the Drive file ID and observed version, and are not automatically pruned. Plan retention based on available disk space. They contain private task data; protect the Windows account and backup directory. OAuth state contains access and refresh tokens and must never be copied into the repository or shared with task data. An External OAuth app in Testing can require reauthorization after seven days.
+Backups are stored per write, named with the Drive file ID and observed version, and are not automatically pruned. Plan retention based on available disk space. They contain private task data; protect the Windows account and backup directory. OAuth state contains access and refresh tokens and must never be copied into the repository or shared with task data. The earlier External OAuth app in Testing can require reauthorization after seven days; Google's [Personal mode](https://support.google.com/cloud/answer/15549945) avoids that testing limit for the account that created the app.
 
 ## Manual restore
 
