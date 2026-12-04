@@ -56,13 +56,13 @@ export class DriveStore {
   async readVersioned() {
     const metadata = await this.metadata();
     const raw = await this.request(`drive/v3/files/${encodeURIComponent(this.fileId)}?alt=media`);
-    let document;
-    try { document = validateDocument(JSON.parse(raw)); }
+    let document, original;
+    try { original = JSON.parse(raw); document = validateDocument(original); }
     catch (error) {
       if (error instanceof SyntaxError) throw new TaskHubError('DATA_CORRUPT', 'Drive task data is not valid JSON');
       throw error;
     }
-    return { document, version: metadata.version };
+    return { document, original, version: metadata.version };
   }
 
   async read() { return (await this.readVersioned()).document; }
@@ -85,8 +85,8 @@ export class DriveStore {
 
   async transact(transform) {
     const run = this.pending.then(async () => {
-      const { document, version } = await this.readVersioned();
-      const previous = structuredClone(document);
+      const { document, original, version } = await this.readVersioned();
+      const previous = structuredClone(original);
       const { changed, result } = transform(document);
       if (!changed) return result;
       validateDocument(document);

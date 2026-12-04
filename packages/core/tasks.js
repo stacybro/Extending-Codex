@@ -13,7 +13,8 @@ export class TaskHub {
     const args = normalizeCreate(input);
     return this.write(operationId, 'create', args, doc => {
       const stamp = this.now();
-      const task = { id: this.id(), ...args, status: 'open', revision: 1, createdAt: stamp, updatedAt: stamp };
+      const task = { id: this.id(), ...args, dueTime: args.dueTime ?? null,
+        status: 'open', revision: 1, createdAt: stamp, updatedAt: stamp };
       doc.tasks.push(task);
       return task;
     });
@@ -24,7 +25,11 @@ export class TaskHub {
     const args = { id, expectedRevision, ...changes };
     return this.write(operationId, 'update', args, doc => {
       const index = findTask(doc, id, expectedRevision);
-      const task = { ...doc.tasks[index], ...changes, revision: doc.tasks[index].revision + 1, updatedAt: this.now() };
+      const task = { ...doc.tasks[index], ...changes,
+        dueTime: changes.dueDate === null ? null :
+          (Object.hasOwn(changes, 'dueTime') ? changes.dueTime : doc.tasks[index].dueTime),
+        revision: doc.tasks[index].revision + 1, updatedAt: this.now() };
+      if (task.dueTime && !task.dueDate) throw new TaskHubError('INVALID_INPUT', 'dueTime requires a dueDate');
       doc.tasks[index] = task;
       return task;
     });
@@ -38,6 +43,19 @@ export class TaskHub {
       const current = doc.tasks[index];
       const task = current.status === 'completed' ? current :
         { ...current, status: 'completed', revision: current.revision + 1, updatedAt: this.now() };
+      doc.tasks[index] = task;
+      return task;
+    });
+  }
+  async reopen({ operationId, id, expectedRevision, ...extra }) {
+    if (Object.keys(extra).length) throw new TaskHubError('INVALID_INPUT', 'Unsupported input field');
+    operationId = uuid(operationId, 'operationId'); id = uuid(id, 'id'); revision(expectedRevision, 'expectedRevision');
+    const args = { id, expectedRevision };
+    return this.write(operationId, 'reopen', args, doc => {
+      const index = findTask(doc, id, expectedRevision);
+      const current = doc.tasks[index];
+      const task = current.status === 'open' ? current :
+        { ...current, status: 'open', revision: current.revision + 1, updatedAt: this.now() };
       doc.tasks[index] = task;
       return task;
     });

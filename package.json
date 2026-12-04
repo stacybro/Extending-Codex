@@ -4,10 +4,17 @@
   "type": "module",
   "scripts": {
     "start:mcp": "node integrations/codex/server.js",
+    "start:board": "node integrations/board/server.js",
+    "build:board": "esbuild integrations/board/widget.js --bundle --format=esm --platform=browser --outfile=integrations/board/widget.bundle.js",
+    "postinstall": "npm run build:board",
     "test": "node --test"
   },
   "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/server": "^2.0.0",
     "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

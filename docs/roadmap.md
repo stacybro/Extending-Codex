@@ -16,6 +16,7 @@ The core tutorial ends with the committed Google Drive milestone (`bd13797`). Co
 
 - **Google Calendar (deferred):** explicit scheduling and phone reminders belong in a separate optional “Additional Functions” tutorial. Do not add Calendar dependencies, scopes, scheduling logic, or notifications to the core milestone.
 - **Reusable Codex skill:** optional workflow instructions grounded in tested MCP behavior.
-- **Visual dashboard:** optional task views and actions using the same core contract.
+- **TaskHub Board (in development):** TaskUI-inspired split list and detail view supports create, edit, complete, reopen, refresh, and searchable completed history using TaskHub's current fields. Disposable local protocol tests pass; interactive rendering and Drive writes through the new registration remain to be verified.
+- **Due time and countdown (in development):** version 3 schema, optional due time, and Board countdown implemented locally. Automated migration and badge tests pass; production Drive migration and interactive Codex verification remain pending.
 
 Do not publish, push, or deploy without asking the user first.

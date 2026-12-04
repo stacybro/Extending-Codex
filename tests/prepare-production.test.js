@@ -17,7 +17,7 @@ test('production preparation migrates valid v1 data without touching source or o
   const command = ['integrations/drive/prepare-production.js', source, output];
   assert.equal(spawnSync(process.execPath, command).status, 0);
   const prepared = JSON.parse(await readFile(output, 'utf8'));
-  assert.equal(prepared.version, 2);
+  assert.equal(prepared.version, 3);
   assert.equal(prepared.tasks[0].id, input.tasks[0].id);
   assert.equal(prepared.tasks[0].revision, 1);
   assert.deepEqual(JSON.parse(await readFile(source, 'utf8')), input);

@@ -62,6 +62,8 @@ test('Drive store supports all task operations and saves validated pre-write bac
   assert.equal(backups.length, 3);
   const images = await Promise.all(backups.map(async name => JSON.parse(await readFile(join(dir, 'backups', name), 'utf8'))));
   assert.ok(images.some(image => image.tasks.length === 0));
+  assert.ok(images.some(image => image.version === 2));
+  assert.equal(remote.document.version, 3);
   assert.equal((await store.read()).tasks[0].status, 'completed');
 });
 

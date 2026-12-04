@@ -2,19 +2,19 @@
 
 For a step-by-step first installation or additional-computer installation on Windows, macOS, or Linux, see the [TaskHub installation guide](../install-taskhub.md).
 
-TaskHub defaults to local JSON storage. Drive mode uses one regular JSON file in the user's personal Google Drive and never falls back to local storage. The file must contain a valid TaskHub version 2 document. The local `.taskhub/tasks.json` remains separate; switching storage modes does not migrate it.
+TaskHub defaults to local JSON storage. Drive mode uses one regular JSON file in the user's personal Google Drive and never falls back to local storage. The file may contain a valid TaskHub version 1, 2, or 3 document; current writes save version 3. The local `.taskhub/tasks.json` remains separate; switching storage modes does not migrate it.
 
 ## Create the production store
 
 For a single personal Google account, create a **new Personal-mode** Google Cloud project and a **Desktop app** OAuth client using Google's [Personal-mode onboarding](https://support.google.com/cloud/answer/15544987). Enable the Google Drive API and Google Picker API for that project, and add only the `drive.file` scope. Personal mode is limited to the Google account that creates the project; it cannot be converted from the earlier External test project. Download the Desktop OAuth JSON to `%USERPROFILE%\AppData\Local\TaskHub\production\oauth-client.json`. Never put this file in Git or task data. The existing proof-of-concept project and disposable Drive file remain separate.
 
-Prepare a new empty version 2 document from the repository root:
+Prepare a new empty version 3 document from the repository root:
 
 ```powershell
 node integrations/drive/prepare-production.js empty "$HOME\AppData\Local\TaskHub\production\taskhub.json"
 ```
 
-This command refuses to overwrite an existing file. To prepare a copy of local tasks instead, explicitly pass the local JSON path as the first argument; it validates and migrates version 1 data in the new output without changing the source. Upload the prepared JSON through your personal Google Drive as a **regular file**, not a Google Docs file. Keep its file ID outside Git. Confirm it has MIME type `application/json` before using the adapter. Do not reuse the disposable integration-test file.
+This command refuses to overwrite an existing file. To prepare a copy of local tasks instead, explicitly pass the local JSON path as the first argument; it validates and migrates version 1 or 2 data in the new output without changing the source. Upload the prepared JSON through your personal Google Drive as a **regular file**, not a Google Docs file. Keep its file ID outside Git. Confirm it has MIME type `application/json` before using the adapter. Do not reuse the disposable integration-test file.
 
 ## Configure an authorized computer
 
@@ -63,6 +63,8 @@ Open a fresh Codex chat, then ask TaskHub to list tasks. If the new tool is unav
 ## Write behavior and limits
 
 Every operation reads the Drive file and validates its task document. Before each changed write, TaskHub saves a validated local copy of the previous document, syncs that backup to disk, then checks the Drive file's `version` again. A mismatch returns `DRIVE_CHANGED` and skips upload. A metadata change can advance Drive `version` even if task content is unchanged. The second check is not an atomic precondition: a truly simultaneous write after the check can still be lost. Multiple server processes also have no shared cloud lock.
+
+Before the first version 3 write to an existing version 2 Drive file, update all TaskHub installations that access that file. Older installations reject version 3. The pre-write backup preserves the validated original version 2 document for manual recovery. Run migration checks with disposable data first; the production file was not migrated by the due-time automated tests.
 
 Network failure or timeout during upload returns `OUTCOME_UNKNOWN`. The core reads the file again and checks the stable operation ID. If the operation is present with identical normalized arguments, it returns the saved result. If the result cannot be confirmed, it leaves the outcome unknown. Retry only with the same operation ID after rechecking; a new ID could duplicate a create. There is no offline queue or automatic merge.
 

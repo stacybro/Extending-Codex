@@ -30,7 +30,7 @@ test('create, list, update, complete, backup, and restart', async t => {
   assert.equal(completed.status, 'completed');
   assert.equal(completed.revision, 3);
   assert.deepEqual(await new TaskHub(new JsonFileStore(path)).list(), [completed]);
-  assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 2);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 3);
   assert.equal((await readFile(path + '.bak', 'utf8')).includes('2 percent'), true);
 });
 
@@ -69,14 +69,61 @@ test('version 1 is read and migrated on first successful write, preserving field
     createdAt: '2026-11-07T10:00:00.000Z', updatedAt: '2026-11-07T10:00:00.000Z' };
   const source = JSON.stringify({ version: 1, tasks: [old] });
   await writeFile(path, source);
-  assert.deepEqual(await hub.list(), [{ ...old, revision: 1 }]);
+  assert.deepEqual(await hub.list(), [{ ...old, dueTime: null, revision: 1 }]);
   assert.equal(await readFile(path, 'utf8'), source);
   await hub.complete({ operationId: randomUUID(), id: old.id, expectedRevision: 1 });
   const stored = JSON.parse(await readFile(path, 'utf8'));
-  assert.equal(stored.version, 2);
+  assert.equal(stored.version, 3);
   assert.equal(stored.tasks[0].id, old.id);
   assert.equal(stored.tasks[0].createdAt, old.createdAt);
   assert.equal(JSON.parse(await readFile(path + '.bak', 'utf8')).version, 1);
+});
+
+test('version 2 migration preserves date-only task and operation retry', async t => {
+  const { hub, path } = await fixture(t);
+  const operationId = randomUUID();
+  const task = { id: randomUUID(), title: 'Old due date', notes: '', dueDate: '2026-12-02',
+    status: 'open', revision: 1, createdAt: '2026-11-07T10:00:00.000Z', updatedAt: '2026-11-07T10:00:00.000Z' };
+  const legacy = { version: 2, storeRevision: 1, tasks: [task], operations: {
+    [operationId]: { signature: JSON.stringify({ kind: 'create', args: { title: task.title, notes: '', dueDate: task.dueDate } }), result: task }
+  } };
+  const source = JSON.stringify(legacy);
+  await writeFile(path, source);
+  assert.equal((await hub.list())[0].dueTime, null);
+  assert.equal(await readFile(path, 'utf8'), source);
+  assert.deepEqual(await hub.create({ operationId, title: task.title, dueDate: task.dueDate }), task);
+  const updated = await hub.update({ operationId: randomUUID(), id: task.id, expectedRevision: 1, dueTime: '14:30' });
+  assert.equal(updated.dueTime, '14:30');
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 3);
+  assert.equal(JSON.parse(await readFile(path + '.bak', 'utf8')).version, 2);
+  assert.deepEqual(await hub.create({ operationId, title: task.title, dueDate: task.dueDate }), task);
+});
+
+test('due time validation and clearing preserve date-only behavior', async t => {
+  const { hub } = await fixture(t);
+  for (const dueTime of ['24:00', '9:00', '12:60', '12:00:00'])
+    await assert.rejects(hub.create({ operationId: randomUUID(), title: 'Invalid', dueDate: '2026-12-02', dueTime }), { code: 'INVALID_INPUT' });
+  await assert.rejects(hub.create({ operationId: randomUUID(), title: 'No date', dueTime: '09:00' }), { code: 'INVALID_INPUT' });
+  const task = await hub.create({ operationId: randomUUID(), title: 'Timed', dueDate: '2026-12-02', dueTime: '09:00' });
+  assert.equal(task.dueTime, '09:00');
+  await assert.rejects(hub.update({ operationId: randomUUID(), id: task.id, expectedRevision: 1, dueDate: null, dueTime: '09:00' }), { code: 'INVALID_INPUT' });
+  const cleared = await hub.update({ operationId: randomUUID(), id: task.id, expectedRevision: 1, dueDate: null });
+  assert.equal(cleared.dueDate, null);
+  assert.equal(cleared.dueTime, null);
+  await assert.rejects(hub.update({ operationId: randomUUID(), id: task.id, expectedRevision: 2, dueTime: '09:00' }), { code: 'INVALID_INPUT' });
+});
+
+test('version 3 rejects missing or invalid due time in stored records', async t => {
+  const { hub, path } = await fixture(t);
+  const task = await hub.create({ operationId: randomUUID(), title: 'Valid' });
+  const document = JSON.parse(await readFile(path, 'utf8'));
+  delete document.tasks[0].dueTime;
+  await writeFile(path, JSON.stringify(document));
+  await assert.rejects(hub.list(), { code: 'DATA_CORRUPT' });
+  document.tasks[0].dueTime = '25:30';
+  await writeFile(path, JSON.stringify(document));
+  await assert.rejects(hub.list(), { code: 'DATA_CORRUPT' });
+  assert.equal(task.title, 'Valid');
 });
 
 test('corrupt data is never replaced with an empty list; backup remains inspectable', async t => {
